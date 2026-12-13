@@ -1,0 +1,229 @@
+# =============================================================================
+# WHAT IS THIS FILE?
+# -----------------------------------------------------------------------------
+# This is a "GitHub Actions workflow": a recipe that GitHub runs for you
+# automatically on one of its own computers whenever something happens in
+# this repo (like pushing code).
+#
+# This recipe takes our React website, turns it into plain website files
+# (HTML, CSS, JavaScript), and uploads them to "Azure Static Web Apps",
+# Microsoft's hosting service for simple websites. In short: push code,
+# and the live website updates by itself.
+#
+# GitHub only looks for these files in the .github/workflows/ folder.
+# =============================================================================
+
+# The name you see in the "Actions" tab on GitHub, so you can tell
+# this workflow apart from any others.
+name: Deploy Vite React App to Azure Static Web Apps
+
+# -----------------------------------------------------------------------------
+# WHEN DOES THIS RUN?  ("on" = "run this workflow when...")
+# -----------------------------------------------------------------------------
+on:
+  # ...someone pushes (uploads) commits to the 'main' branch.
+  # 'main' is the "official" version of the code, so this updates the
+  # real, public website (called "production").
+  push:
+    branches:
+      - main
+
+  # ...something happens to a Pull Request (PR) that wants to merge into 'main'.
+  # A PR is a proposal: "here are my changes, please review before merging".
+  # For each PR, Azure creates a temporary copy of the website at its own
+  # link (a "preview" or "staging" site), so you can click around and check
+  # the changes before they go live.
+  pull_request:
+    types:
+      - opened       # a new PR is created       -> build a preview site
+      - synchronize  # new commits added to a PR -> rebuild the preview site
+      - reopened     # a closed PR is reopened    -> build the preview again
+      - closed       # PR merged or abandoned     -> delete the preview site
+    branches:
+      - main
+
+# -----------------------------------------------------------------------------
+# PERMISSIONS: what this workflow is allowed to do to this GitHub repo.
+# -----------------------------------------------------------------------------
+# Rule of thumb: give it only what it needs ("principle of least privilege").
+# That way, if something goes wrong, it can't do much damage.
+permissions:
+  # It can READ the code, but not change it.
+  contents: read
+  # It can write comments on Pull Requests. Azure needs this to post the
+  # preview site's link as a comment on the PR (see "repo_token" in Step 7).
+  pull-requests: write
+
+# -----------------------------------------------------------------------------
+# JOBS: the work to do. A workflow can hold several "jobs"; each one runs on
+# its own fresh, empty computer, which is thrown away when the job finishes.
+# This file has two jobs, and only one of them runs at a time (see the "if"
+# lines below).
+# -----------------------------------------------------------------------------
+jobs:
+
+  # ===========================================================================
+  # JOB 1: Build the website and upload it to Azure.
+  # ===========================================================================
+  build_and_deploy:
+    # Run this job ONLY IF:
+    #   - this is a push to main (update the live site), OR
+    #   - this is a PR that is still open (create/update its preview site).
+    # When a PR is closed, this job is skipped and Job 2 runs instead.
+    if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.action != 'closed')
+
+    # Which computer to borrow from GitHub: a fresh Linux (Ubuntu) machine.
+    runs-on: ubuntu-latest
+
+    # The name shown for this job in the Actions tab.
+    name: Build and Deploy
+
+    # "steps" run one after another, top to bottom.
+    # If any step fails, the steps after it don't run and the job turns red.
+    steps:
+
+      # STEP 1: Copy our code onto the borrowed computer.
+      # The computer starts empty, so the first thing it needs is our code.
+      # "uses:" means "run a ready-made step someone else wrote", like using
+      # a library instead of writing the code yourself. "actions/checkout"
+      # is GitHub's official "download this repo" step. "@v4" is its version.
+      - name: 1. Checkout Repository
+        uses: actions/checkout@v4
+
+      # STEP 2: Install Node.js.
+      # Node.js is the program that runs JavaScript tools like Yarn and Vite.
+      # Without it, nothing below can run. We ask for version 24, the same
+      # version you use on your own computer, so builds behave the same.
+      - name: 2. Setup Node.js Runtime
+        uses: actions/setup-node@v4
+        with:                 # "with:" = settings passed to that ready-made step
+          node-version: "24"
+
+      # STEP 3: Switch on the correct version of Yarn.
+      # Yarn is the tool that downloads our libraries (React, Tailwind, ...).
+      # Our package.json says we use Yarn 4.19.0 (the "packageManager" line).
+      # "Corepack" is a helper built into Node.js that reads that line and
+      # automatically gives us exactly that Yarn version, so the build
+      # computer uses the same Yarn as your own computer.
+      #
+      # "run:" means "type these commands into the terminal", just like you
+      # would by hand. The "|" lets us write several commands, one per line.
+      # "echo" just prints a message, so the log is easier to follow.
+      - name: 3. Enable Corepack & Verify Yarn 4
+        run: |
+          echo "=== Enabling Corepack for Yarn 4 ==="
+          corepack enable
+          echo "Active Yarn version: $(yarn --version)"
+          echo "Active Node version: $(node --version)"
+
+      # STEP 4: Download all the libraries the project needs.
+      # yarn.lock is a list of the exact library versions we use.
+      # "--immutable" means "install exactly what yarn.lock says, and fail if
+      # yarn.lock is out of date instead of quietly changing it". That
+      # guarantees the live site is built with the same versions you
+      # tested with on your own computer.
+      # (If this step fails: run "yarn install" on your computer and commit
+      # the updated yarn.lock.)
+      - name: 4. Install Dependencies (Immutable)
+        run: |
+          echo "=== Installing dependencies with Yarn 4 ==="
+          yarn install --immutable
+          echo "=== Dependency installation complete ==="
+
+      # STEP 5: Check the TypeScript code for mistakes.
+      # TypeScript checks that the code "fits together" (for example, that we
+      # don't pass text where a number is expected). Doing this before
+      # building means we find mistakes quickly and never upload broken code.
+      # This runs the "typecheck" command from the "scripts" section of
+      # package.json, which runs "tsc -b" (the TypeScript checker).
+      - name: 5. Run TypeScript Type Check
+        run: |
+          echo "=== Running TypeScript compiler check ==="
+          yarn typecheck
+          echo "=== TypeScript check passed with 0 errors ==="
+
+      # STEP 6: Build the website.
+      # Browsers can't run our React + TypeScript source code directly.
+      # "yarn build" uses Vite to translate and compress it into plain
+      # HTML, CSS and JavaScript files, and puts them in a folder called
+      # "dist" (short for "distribution"). That folder is the whole website.
+      # "ls -lh dist/" lists the files it made, so you can see them in the log.
+      - name: 6. Build Vite Production Bundle
+        env:
+          # "env:" sets environment variables: named settings that the build
+          # can read. Vite only lets the website see variables whose names
+          # start with "VITE_" (this stops secrets leaking into the website
+          # by accident). In the code, this one is read with
+          # import.meta.env.VITE_APP_ENV.
+          VITE_APP_ENV: production
+        run: |
+          echo "=== Building Vite React bundle ==="
+          yarn build
+          echo "=== Build artifacts generated in ./dist ==="
+          ls -lh dist/
+
+      # STEP 7: Upload the finished website to Azure.
+      # This uses Microsoft's ready-made "deploy to Static Web Apps" step.
+      # On a push to main it updates the live site. On a PR it creates or
+      # updates that PR's preview site.
+      - name: 7. Deploy Pre-Built Bundle to Azure Static Web Apps
+        # An "id" lets later steps refer to this step's results
+        # (for example, the website address it was deployed to).
+        id: deploy
+        uses: Azure/static-web-apps-deploy@v1
+        with:
+          # The "password" that proves to Azure we're allowed to upload to
+          # this website. It is NOT written here, because anyone who can read
+          # this file could then copy it. Instead it's stored as a secret
+          # (GitHub > repo Settings > Secrets and variables > Actions), and
+          # "${{ secrets.NAME }}" fills it in while the workflow runs.
+          # You get this token from the Azure portal (your Static Web App >
+          # "Manage deployment token").
+          azure_static_web_apps_api_token: ${{ secrets.AZURE_STATIC_WEB_APPS_API_TOKEN }}
+
+          # A temporary key GitHub creates for every run, all by itself (you
+          # don't set it up). Azure uses it to post a comment on the PR
+          # with the preview site's link. What this key may do is limited
+          # by the "permissions" section near the top of this file.
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+
+          # What to do: "upload" = put the website online.
+          action: "upload"
+
+          # Where the website files are. We already built them in Step 6,
+          # so we point straight at the "dist" folder.
+          app_location: "dist"
+
+          # Normally this says where Azure's own build would put its output.
+          # We aren't using Azure's build (see the next setting), so it's empty.
+          output_location: ""
+
+          # Don't let Azure build the site itself. Azure has its own build
+          # tool ("Oryx"), but it doesn't handle Yarn 4 well. We've already
+          # built the site in Step 6, so Azure just uploads the files.
+          skip_app_build: true
+          # No setting is needed to choose between the live site and a
+          # preview: Azure works it out by itself. A push to main updates
+          # the live site, and a PR gets its own preview site.
+
+  # ===========================================================================
+  # JOB 2: Clean up when a Pull Request is closed.
+  # ===========================================================================
+  # When a PR is merged or abandoned, its preview site isn't needed any more.
+  # This job asks Azure to delete it, so old previews don't pile up (Azure
+  # only allows a limited number of preview sites at once).
+  close_pull_request_job:
+    # Run ONLY when a PR was just closed (merged or not).
+    if: github.event_name == 'pull_request' && github.event.action == 'closed'
+    runs-on: ubuntu-latest
+    name: Close Pull Request Preview Environment
+    steps:
+      # No checkout or build is needed: we're only deleting something,
+      # so this job is a single step.
+      - name: Remove Staging Preview Slot
+        uses: Azure/static-web-apps-deploy@v1
+        with:
+          # Same Azure "password" as in Job 1.
+          azure_static_web_apps_api_token: ${{ secrets.AZURE_STATIC_WEB_APPS_API_TOKEN }}
+          # "close" = delete this PR's preview site from Azure.
+          action: "close"
